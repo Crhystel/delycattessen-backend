@@ -7,6 +7,8 @@ class CoreConfig(AppConfig):
     name = 'core'
 
     def ready(self):
+        from . import checks  # noqa: F401 - registers the deployment checks
+
         # Runs after the admin has discovered every admin.py, so these third-party
         # registrations already exist. They are internal bookkeeping (task results,
         # refresh-token lists, permission groups) that only confuses a superadmin.

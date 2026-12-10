@@ -2,9 +2,11 @@ import logging
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.http import HttpResponse
 from django.utils.translation import gettext_lazy as _
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound, ValidationError as DRFValidationError
+from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.generics import get_object_or_404
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -18,6 +20,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from catalog.models import Allergen
 
 from core.mixins import InstitutionScopeMixin
+from core.storage import sniff_image_content_type
 
 from .mixins import TokenGeneratorMixin
 from .audit import record_audit
@@ -29,6 +32,7 @@ from .permissions import (
     CanRequestPasswordReset,
     IsAdministrator,
     IsParentOfStudent,
+    IsParentOrSedeAdminOfStudent,
     IsParentUser,
     IsStudentOrTeacherUser,
     IsStudentUser,
@@ -69,6 +73,7 @@ from .services import (
     record_terms_acceptance,
     register_biometric,
     remove_child,
+    revoke_biometrics,
     revoke_user_tokens,
     rotate_user_tokens,
     soft_delete_account,
@@ -281,7 +286,7 @@ class ChildProfileUpdateView(APIView):
         serializer = ChildProfileUpdateSerializer(student_profile.user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
-        return Response(ChildSerializer(student_profile).data)
+        return Response(ChildSerializer(student_profile, context={'request': request}).data)
 
 
 class ChildPasswordView(APIView):
@@ -346,13 +351,40 @@ class ChildRemoveView(APIView):
         return Response({'message': _('Se dio de baja a tu hijo/a.')})
 
 
+class AnyAcceptNegotiation(DefaultContentNegotiation):
+    """Image clients send `Accept: image/*`, which no JSON renderer matches; answer anyway."""
+
+    def select_renderer(self, request, renderers, format_suffix=None):
+        return renderers[0], renderers[0].media_type
+
+
 class ChildPhotoUpdateView(APIView):
     """
-    PATCH /api/users/children/<student_id>/photo/
-    Updates the profile picture of a child and regenerates/updates the facial biometric embedding.
+    GET   /api/users/children/<student_id>/photo/ - the decrypted photo (parent or sede admin).
+    PATCH /api/users/children/<student_id>/photo/ - updates the profile picture of a child
+    and regenerates/updates the facial biometric embedding.
+    Photos are encrypted at rest and have no public URL: this is the only way to read them.
     """
     permission_classes = [IsAuthenticated, IsParentOfStudent]
     parser_classes = [MultiPartParser, FormParser]
+    content_negotiation_class = AnyAcceptNegotiation
+
+    def get_permissions(self):
+        if self.request.method == 'GET':
+            return [IsAuthenticated(), IsParentOrSedeAdminOfStudent()]
+        return super().get_permissions()
+
+    def get(self, request, student_id):
+        student_profile = get_object_or_404(StudentProfile.objects.active(), pk=student_id)
+        if not student_profile.profile_picture:
+            raise NotFound(_('Este estudiante no tiene foto.'))
+        with student_profile.profile_picture.open('rb') as stored:
+            data = stored.read()
+        response = HttpResponse(data, content_type=sniff_image_content_type(data))
+        response['Cache-Control'] = 'private, no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        response['Content-Disposition'] = 'inline'
+        return response
 
     def patch(self, request, student_id):
         student_profile = get_object_or_404(StudentProfile.objects.active(), pk=student_id)
@@ -370,17 +402,37 @@ class ChildPhotoUpdateView(APIView):
 
         with transaction.atomic():
             store_embedding(student_profile.user, vector)
+            previous = student_profile.profile_picture
+            previous_name, previous_storage = previous.name, previous.storage
             photo.seek(0)
             student_profile.profile_picture = photo
             student_profile.save()
             record_terms_acceptance(
                 request.user, TermsAcceptance.Document.CHILD_PHOTO, request, student=student_profile,
             )
+            # The replaced face must not stay on disk once the change commits.
+            if previous_name and previous_name != student_profile.profile_picture.name:
+                transaction.on_commit(lambda: previous_storage.delete(previous_name))
 
-        data = ChildSerializer(student_profile).data
+        data = ChildSerializer(student_profile, context={'request': request}).data
         data['biometric_registered'] = True
         return Response(data, status=status.HTTP_200_OK)
-    
+
+
+class ChildBiometricsRevokeView(APIView):
+    """
+    DELETE /api/users/children/<student_id>/biometrics/
+    The legal representative (or the sede admin) revokes the consent to the facial data:
+    the encrypted embedding and the photo are erased; the account stays.
+    """
+    permission_classes = [IsAuthenticated, IsParentOrSedeAdminOfStudent]
+
+    def delete(self, request, student_id):
+        student = get_object_or_404(StudentProfile.objects.active().select_related('user'), pk=student_id)
+        revoke_biometrics(student.user, actor=request.user, request=request)
+        return Response({'biometric_registered': False})
+
+
 class AllergenListView(generics.ListAPIView):
     """GET /api/users/allergens/ - allergen catalog"""
     queryset = Allergen.objects.all().order_by('name')

@@ -5,6 +5,9 @@
 set -e
 
 if [ "${BOOTSTRAP:-0}" = "1" ]; then
+    echo "[entrypoint] Verificando claves de cifrado..."
+    python manage.py check --deploy --fail-level ERROR --tag security
+
     echo "[entrypoint] Aplicando migraciones..."
     python manage.py migrate --noinput
 

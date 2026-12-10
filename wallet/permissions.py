@@ -16,14 +16,14 @@ class IsWalletOwnerParent(BasePermission):
 
 
 class HasKushkiWebhookSecret(BasePermission):
-    """Kushki webhook guard: when KUSHKI_WEBHOOK_SECRET is configured the call
-    must carry it in the X-Webhook-Secret header. Left empty the webhook stays
-    open (only until the secret is set in the environment)."""
+    """Kushki webhook guard: the call must carry KUSHKI_WEBHOOK_SECRET in the
+    X-Webhook-Secret header. With no secret configured the webhook is closed,
+    so a missing variable never leaves it open to anyone."""
     message = _('Webhook no autorizado.')
 
     def has_permission(self, request, view):
         expected = settings.KUSHKI_WEBHOOK_SECRET
         if not expected:
-            return True
+            return False
         received = request.headers.get('X-Webhook-Secret', '')
         return secrets.compare_digest(received, expected)

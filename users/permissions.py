@@ -62,6 +62,26 @@ class CanRegisterBiometric(BasePermission):
         )
 
 
+class IsParentOrSedeAdminOfStudent(BasePermission):
+    """The child's own parent, or an admin of the child's sede (or consolidating with
+    ?institution=all). Used for the child's photo and for revoking the biometrics."""
+    message = _('No tienes permiso sobre este estudiante')
+
+    def has_permission(self, request, view):
+        from core.mixins import resolve_institution_scope
+
+        user = request.user
+        student = StudentProfile.objects.active().filter(pk=view.kwargs.get('student_id')).first()
+        if student is None:
+            return False
+        if user.role == CustomUser.Role.PARENT:
+            return student.parent.user_id == user.id
+        if user.role == CustomUser.Role.ADMIN:
+            scope = resolve_institution_scope(request)
+            return scope is None or scope.id == student.institution_id
+        return False
+
+
 class RolePermission(BasePermission):
     """Base for "only these roles" permissions: subclasses set `allowed_roles`
     (and `message`) and nothing else."""

@@ -12,7 +12,10 @@ URL = '/api/wallet/kushki/webhook/'
 
 @pytest.fixture
 def api_client():
-    return APIClient()
+    # The conftest sets KUSHKI_WEBHOOK_SECRET, so every call carries the header.
+    client = APIClient()
+    client.credentials(HTTP_X_WEBHOOK_SECRET='test-webhook-secret')
+    return client
 
 
 @pytest.fixture
@@ -89,19 +92,35 @@ def test_non_approved_status_leaves_transaction_unchanged(
     mock_celery_delay.email.assert_not_called()
 
 
-def test_webhook_does_not_require_authentication(api_client, kushki_transaction):
-    # AllowAny: Kushki calls this endpoint without credentials.
+def test_webhook_does_not_require_a_user_login(api_client, kushki_transaction):
+    # Kushki calls it with the shared secret, never with a JWT.
     response = api_client.post(URL, {'ticketNumber': 'T-123'}, format='json')
 
     assert response.status_code == 200
 
-def test_webhook_requires_secret_header_when_configured(api_client, kushki_transaction, settings, mock_celery_delay):
-    settings.KUSHKI_WEBHOOK_SECRET = 'shared-secret'
+
+def test_webhook_is_closed_when_no_secret_is_configured(kushki_transaction, settings, mock_celery_delay):
+    settings.KUSHKI_WEBHOOK_SECRET = ''
     payload = {'ticketNumber': 'T-123', 'transactionStatus': 'APPROVED'}
 
-    rejected = api_client.post(URL, payload, format='json')
-    wrong = api_client.post(URL, payload, format='json', HTTP_X_WEBHOOK_SECRET='nope')
-    accepted = api_client.post(URL, payload, format='json', HTTP_X_WEBHOOK_SECRET='shared-secret')
+    anonymous = APIClient().post(URL, payload, format='json')
+    with_empty_header = APIClient().post(URL, payload, format='json', HTTP_X_WEBHOOK_SECRET='')
+
+    assert anonymous.status_code in (401, 403)
+    assert with_empty_header.status_code in (401, 403)
+    kushki_transaction.refresh_from_db()
+    assert kushki_transaction.status == Transaction.Status.PENDING
+    mock_celery_delay.email.assert_not_called()
+
+
+def test_webhook_requires_secret_header_when_configured(kushki_transaction, settings, mock_celery_delay):
+    settings.KUSHKI_WEBHOOK_SECRET = 'shared-secret'
+    payload = {'ticketNumber': 'T-123', 'transactionStatus': 'APPROVED'}
+    client = APIClient()  # no stored credentials, so each call sets its own header
+
+    rejected = client.post(URL, payload, format='json')
+    wrong = client.post(URL, payload, format='json', HTTP_X_WEBHOOK_SECRET='nope')
+    accepted = client.post(URL, payload, format='json', HTTP_X_WEBHOOK_SECRET='shared-secret')
 
     assert rejected.status_code in (401, 403)
     assert wrong.status_code in (401, 403)

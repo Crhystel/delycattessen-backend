@@ -41,7 +41,8 @@ class RotateBiometricKeyTests(TestCase):
         self._rotate()
         self.biometric.refresh_from_db()
         decrypted = BiometricValidationMixin().decrypt_embedding(
-            self.biometric.encrypted_embedding, self.biometric.nonce, self.biometric.tag
+            self.biometric.encrypted_embedding, self.biometric.nonce, self.biometric.tag,
+            user_id=self.user.id,  # a rotation also ties the vector to its owner
         )
         np.testing.assert_almost_equal(decrypted, self.vector, decimal=5)
         with self.assertRaises(Exception):
@@ -71,3 +72,32 @@ class RotateBiometricKeyTests(TestCase):
     def test_same_seed_is_rejected(self):
         with self.assertRaises(CommandError):
             self._rotate(seed=NEW_SEED)
+
+
+@override_settings(BIOMETRIC_ENCRYPTION_KEY=NEW_SEED)
+class BindUserTests(TestCase):
+    """`--bind-user` keeps the key and ties each stored vector to its owner."""
+
+    def setUp(self):
+        institution = Institution.objects.create(name="Martim Cereré")
+        self.user = CustomUser.objects.create_user(
+            username="student_b", email="student_b@delycattessen.com",
+            password="test1234", role=CustomUser.Role.STUDENT, institution=institution,
+        )
+        self.vector = np.random.randn(128).astype(np.float32)
+        ciphertext, nonce, tag = BiometricValidationMixin().encrypt_embedding(self.vector)  # unbound
+        self.biometric = UserBiometric.objects.create(
+            user=self.user, encrypted_embedding=ciphertext, nonce=nonce, tag=tag,
+        )
+
+    def test_bind_user_needs_no_old_seed_and_ties_the_vector_to_its_owner(self):
+        with mock.patch.dict('os.environ'):
+            os.environ.pop('OLD_BIOMETRIC_SEED', None)
+            call_command('rotate_biometric_key', '--bind-user')
+
+        self.biometric.refresh_from_db()
+        cipher = BiometricValidationMixin()
+        args = (self.biometric.encrypted_embedding, self.biometric.nonce, self.biometric.tag)
+        np.testing.assert_almost_equal(cipher.decrypt_embedding(*args, user_id=self.user.id), self.vector, decimal=5)
+        with self.assertRaises(Exception):
+            cipher.decrypt_embedding(*args, user_id=self.user.id + 1)

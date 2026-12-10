@@ -120,6 +120,8 @@ DATABASES = {
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'users.validators.PasswordPolicyValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
 ]
 
 
@@ -169,6 +171,8 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    # Closed by default: a new view without its own permission_classes is not public.
+    'DEFAULT_PERMISSION_CLASSES': ('rest_framework.permissions.IsAuthenticated',),
     'DEFAULT_THROTTLE_RATES': {
         # Attempts per user to change the password (guessing the current one).
         'change_password': config('CHANGE_PASSWORD_THROTTLE_RATE', default='5/hour'),
@@ -277,8 +281,10 @@ PAYPHONE_ALLOWED_REDIRECT_HOSTS = [
     if host.strip()
 ]
 
-# Dedicated AES seed for facial embeddings (falls back to SECRET_KEY when empty).
+# Dedicated AES seeds. Required, and each must differ from SECRET_KEY (see core/crypto.py):
+# one for facial embeddings and one for personal files (minors' photos, credit reports).
 BIOMETRIC_ENCRYPTION_KEY = config('BIOMETRIC_ENCRYPTION_KEY', default='')
+PERSONAL_IMAGE_ENCRYPTION_KEY = config('PERSONAL_IMAGE_ENCRYPTION_KEY', default='')
 # Minimum cosine-similarity gap between the two best face matches; below it the
 # POS refuses to pick one (two people with almost the same face vector).
 BIOMETRIC_AMBIGUITY_MARGIN = config('BIOMETRIC_AMBIGUITY_MARGIN', default=0.02, cast=float)
