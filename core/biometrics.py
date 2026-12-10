@@ -8,11 +8,14 @@ import os
 import threading
 from typing import TYPE_CHECKING
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import status
 from rest_framework.exceptions import APIException, ValidationError
+
+from .crypto import require_secret
 
 if TYPE_CHECKING:
     import numpy as np  # type hints only; imported lazily at runtime
@@ -79,30 +82,42 @@ class BiometricValidationMixin:
 
     def _get_encryption_key(self) -> bytes:
         """Derives a deterministic 256-bit (32 bytes) key from the biometric seed."""
-        # Dedicated seed; falls back to SECRET_KEY for setups not migrated yet.
-        seed = settings.BIOMETRIC_ENCRYPTION_KEY or settings.SECRET_KEY
-        return hashlib.sha256(seed.encode('utf-8')).digest()
+        # No fallback to SECRET_KEY: a missing seed must fail loudly, not reuse the JWT key.
+        return hashlib.sha256(require_secret('BIOMETRIC_ENCRYPTION_KEY').encode('utf-8')).digest()
 
-    def encrypt_embedding(self, vector: np.ndarray) -> tuple[bytes, bytes, bytes]:
-        """Encrypts an embedding vector using AES-256-GCM."""
+    @staticmethod
+    def _aad(user_id):
+        """Binds a vector to its owner: a ciphertext copied to another user's row fails to decrypt."""
+        return None if user_id is None else f'user:{user_id}'.encode('utf-8')
+
+    def encrypt_embedding(self, vector: np.ndarray, user_id: int | None = None) -> tuple[bytes, bytes, bytes]:
+        """Encrypts an embedding vector using AES-256-GCM, bound to `user_id` when given."""
         import numpy as np  # lazy: keeps numpy out of the web process until needed
         key = self._get_encryption_key()
         aesgcm = AESGCM(key)
         nonce = os.urandom(12)
         raw_bytes = vector.astype(np.float32).tobytes()
-        full_ciphertext = aesgcm.encrypt(nonce, raw_bytes, None)
+        full_ciphertext = aesgcm.encrypt(nonce, raw_bytes, self._aad(user_id))
         # In AESGCM, the last 16 bytes are the authentication tag
         ciphertext = full_ciphertext[:-16]
         tag = full_ciphertext[-16:]
         return ciphertext, nonce, tag
 
-    def decrypt_embedding(self, ciphertext: bytes, nonce: bytes, tag: bytes) -> np.ndarray:
+    def decrypt_embedding(
+        self, ciphertext: bytes, nonce: bytes, tag: bytes, user_id: int | None = None,
+    ) -> np.ndarray:
         """Decrypts an AES-256-GCM ciphertext back into a NumPy vector."""
         import numpy as np  # lazy: keeps numpy out of the web process until needed
         key = self._get_encryption_key()
         aesgcm = AESGCM(key)
         full_ciphertext = bytes(ciphertext) + bytes(tag)
-        raw_bytes = aesgcm.decrypt(bytes(nonce), full_ciphertext, None)
+        try:
+            raw_bytes = aesgcm.decrypt(bytes(nonce), full_ciphertext, self._aad(user_id))
+        except InvalidTag:
+            if user_id is None:
+                raise
+            # Rows stored before the user binding existed; `rotate_biometric_key --bind-user` upgrades them.
+            raw_bytes = aesgcm.decrypt(bytes(nonce), full_ciphertext, None)
         return np.frombuffer(raw_bytes, dtype=np.float32)
 
     def extract_face_embedding(self, image_file_or_bytes) -> np.ndarray:
@@ -222,7 +237,7 @@ class BiometricValidationMixin:
         valid_users = []
         for bio in biometrics:
             try:
-                stored_vector = self.decrypt_embedding(bio.encrypted_embedding, bio.nonce, bio.tag)
+                stored_vector = self.decrypt_embedding(bio.encrypted_embedding, bio.nonce, bio.tag, user_id=bio.user_id)
                 stored_vectors.append(stored_vector)
                 valid_users.append(bio.user)
             except Exception as e:

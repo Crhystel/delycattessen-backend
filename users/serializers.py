@@ -1,9 +1,11 @@
+import hashlib
 import logging
 import secrets
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import transaction
+from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
@@ -321,7 +323,7 @@ class ChildSerializer(serializers.ModelSerializer):
     second_last_name = serializers.CharField(source='user.second_last_name', read_only=True)
     username = serializers.CharField(source='user.username', read_only=True)
     institution_name = serializers.CharField(source='institution.name', read_only=True)
-    profile_picture = serializers.ImageField(read_only=True)
+    profile_picture = serializers.SerializerMethodField()
     balance = serializers.SerializerMethodField()
     wallet_id = serializers.SerializerMethodField()
     low_balance_alert_amount = serializers.SerializerMethodField()
@@ -332,6 +334,17 @@ class ChildSerializer(serializers.ModelSerializer):
             'id', 'first_name', 'second_name', 'last_name', 'second_last_name', 'username',
             'institution_name', 'profile_picture', 'balance', 'wallet_id', 'low_balance_alert_amount',
         )
+
+    def get_profile_picture(self, obj):
+        """URL of the authenticated photo endpoint (the file itself is encrypted and has no
+        public URL). `v` changes with the stored file so clients drop their cached copy."""
+        if not obj.profile_picture:
+            return None
+        path = reverse('child_photo_update', kwargs={'student_id': obj.pk})
+        version = hashlib.sha1(obj.profile_picture.name.encode('utf-8')).hexdigest()[:10]
+        request = self.context.get('request')
+        base = request.build_absolute_uri(path) if request else path
+        return f'{base}?v={version}'
 
     def get_balance(self, obj):
         wallet = getattr(obj, 'wallet', None)

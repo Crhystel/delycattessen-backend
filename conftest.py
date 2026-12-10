@@ -11,12 +11,19 @@ def fast_password_hasher(settings):
 
 
 @pytest.fixture(autouse=True)
+def encryption_keys(settings):
+    """The encryption seeds are mandatory (no fallback to SECRET_KEY); tests use fixed fake ones."""
+    settings.BIOMETRIC_ENCRYPTION_KEY = 'test-biometric-seed'
+    settings.PERSONAL_IMAGE_ENCRYPTION_KEY = 'test-personal-image-seed'
+
+
+@pytest.fixture(autouse=True)
 def gateway_settings(settings):
     """Deterministic gateway config so tests never depend on .env values."""
     settings.WALLET_RECHARGE_GATEWAY_THRESHOLD = 5.00
     settings.KUSHKI_API_URL = 'https://kushki.test'
     settings.KUSHKI_PRIVATE_MERCHANT_ID = 'test-private-merchant'
-    settings.KUSHKI_WEBHOOK_SECRET = ''
+    settings.KUSHKI_WEBHOOK_SECRET = 'test-webhook-secret'
     settings.PAYPHONE_API_URL = 'https://payphone.test/api'
     settings.PAYPHONE_TOKEN = 'test-token'
     settings.PAYPHONE_STORE_ID = 'test-store'

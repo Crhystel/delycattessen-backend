@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.db import models
 from django.utils.translation import gettext_lazy as _
+from core.storage import personal_file_storage
 from users.models import StudentProfile
 
 
@@ -170,7 +171,7 @@ class ReportExport(models.Model):
     )
     file_type = models.CharField(_('file type'), max_length=4, choices=FileType.choices, default=FileType.XLSX)
     status = models.CharField(_('status'), max_length=12, choices=Status.choices, default=Status.PENDING)
-    file = models.FileField(_('file'), upload_to='exports/', blank=True)
+    file = models.FileField(_('file'), upload_to='exports/', blank=True, storage=personal_file_storage)
     error = models.CharField(_('error'), max_length=255, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     finished_at = models.DateTimeField(null=True, blank=True)

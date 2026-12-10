@@ -2,6 +2,7 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 from .views import (
     ChangePasswordView,
+    ChildBiometricsRevokeView,
     ChildrenListView,
     ChildPhotoUpdateView,
     ChildPasswordView,
@@ -48,6 +49,7 @@ urlpatterns = [
     path('children/<int:student_id>/removal-check/', ChildRemovalCheckView.as_view(), name='child_removal_check'),
     path('children/<int:student_id>/remove/', ChildRemoveView.as_view(), name='child_remove'),
     path('children/<int:student_id>/photo/', ChildPhotoUpdateView.as_view(), name='child_photo_update'),
+    path('children/<int:student_id>/biometrics/', ChildBiometricsRevokeView.as_view(), name='child_biometrics_revoke'),
     path('allergens/', AllergenListView.as_view(), name='allergen_list'),
     path('allergies/', TeacherAllergyView.as_view(), name='teacher_allergies'),
     path('me/allergies/', OwnStudentAllergyView.as_view(), name='own_student_allergies'),

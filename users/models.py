@@ -4,6 +4,8 @@ from django.contrib.auth.models import AbstractUser, UserManager
 from django.utils.translation import gettext_lazy as _
 from django.contrib.auth.hashers import check_password, make_password
 
+from core.storage import personal_file_storage
+
 
 class Institution(models.Model):
     name = models.CharField(_('name'), max_length=255, unique=True)
@@ -144,7 +146,8 @@ class StudentProfile(models.Model):
         Institution, verbose_name=_('institution'), on_delete=models.PROTECT, related_name='students'
     )
     profile_picture = models.ImageField(
-        _('profile picture'), upload_to='profiles/students/', blank=False, null=False
+        _('profile picture'), upload_to='profiles/students/', blank=False, null=False,
+        storage=personal_file_storage,
     )
     parent = models.ForeignKey(
         ParentProfile, verbose_name=_('parent'), on_delete=models.PROTECT, related_name='children'
@@ -228,6 +231,7 @@ class AuditLog(models.Model):
         INSTITUTION_SUSPENDED = 'INSTITUTION_SUSPENDED', _('Sede suspendida')
         INSTITUTION_REACTIVATED = 'INSTITUTION_REACTIVATED', _('Sede reactivada')
         TASK_FAILED = 'TASK_FAILED', _('Tarea fallida')
+        BIOMETRIC_REVOKED = 'BIOMETRIC_REVOKED', _('Biometría eliminada')
 
     class Source(models.TextChoices):
         API = 'API', _('App o panel web')

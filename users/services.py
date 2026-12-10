@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 QR_TOKEN_TYPE = 'pos_dynamic_qr'
 
-TEMPORARY_PASSWORD_LENGTH = 8
+TEMPORARY_PASSWORD_LENGTH = 12
 TEMP_PASSWORD_UPPERCASE = ''.join(c for c in string.ascii_uppercase if c not in 'ILO')
 TEMP_PASSWORD_LOWERCASE = ''.join(c for c in string.ascii_lowercase if c not in 'ilo')
 TEMP_PASSWORD_DIGITS = '23456789'
@@ -255,6 +255,21 @@ def _erase_profile_picture(student):
     transaction.on_commit(lambda: storage.delete(name))
 
 
+@transaction.atomic
+def revoke_biometrics(user, actor=None, request=None, source=AuditLog.Source.API, reason='consent_revoked'):
+    """Erases the facial data of `user`: the encrypted embedding and, for a student,
+    the profile photo. Used when the legal representative revokes consent and at the
+    end of the school cycle. The account itself stays; the audit entry keeps the reason."""
+    UserBiometric.objects.filter(user=user).delete()
+    student = StudentProfile.objects.filter(user=user).first()
+    if student is not None:
+        _erase_profile_picture(student)
+    record_audit(
+        AuditLog.Action.BIOMETRIC_REVOKED, actor=actor, target=user, request=request,
+        source=source, detail={'reason': reason},
+    )
+
+
 def extract_embedding(photo):
     """Face vector of a photo. Raises ValidationError when no usable face is found."""
     photo.seek(0)
@@ -277,7 +292,7 @@ def extract_unique_embedding(photo, institution, exclude_user=None):
 
 def store_embedding(user, vector):
     """Saves the vector encrypted (AES-256-GCM); the picture itself is never stored here."""
-    ciphertext, nonce, tag = BiometricValidationMixin().encrypt_embedding(vector)
+    ciphertext, nonce, tag = BiometricValidationMixin().encrypt_embedding(vector, user_id=user.pk)
     UserBiometric.objects.update_or_create(
         user=user,
         defaults={'encrypted_embedding': ciphertext, 'nonce': nonce, 'tag': tag, 'is_active': True},

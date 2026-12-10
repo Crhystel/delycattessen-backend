@@ -240,13 +240,19 @@ class PayphonePreparer:
             transaction.save(update_fields=['status'])
             raise GatewayError(_('Payphone no está disponible.')) from exc
 
-        if response.status_code != 200:
-            error_data = response.json() if response.content else {}
+        try:
+            data = response.json() if response.content else {}
+        except ValueError:
+            # A proxy or outage page instead of JSON must not become a 500.
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+
+        if response.status_code != 200 or 'payWithCard' not in data or 'paymentId' not in data:
             transaction.status = Transaction.Status.FAILED
             transaction.save(update_fields=['status'])
-            raise GatewayError(error_data.get('message', _('Payphone rechazó la recarga.')))
+            raise GatewayError(data.get('message', _('Payphone rechazó la recarga.')))
 
-        data = response.json()
         payment_url = data['payWithCard']
         redirect_url = (
             f"{settings.PAYPHONE_REDIRECT_BASE_URL}?target={urllib.parse.quote(payment_url, safe='')}"
