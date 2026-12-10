@@ -7,6 +7,8 @@ name: CI Backend
 #   2 · Tests ─────────┼─► 4 · Imagen Docker ─► 5 · Staging (develop)
 #   3 · Seguridad ─────┘                      └► 6 · Producción (main, con aprobación)
 #
+# Pull request / push: todo el pipeline. Cada noche (07:00 UTC): solo 1, 2 y 3.
+#
 # Los valores de entorno de este archivo son FALSOS y solo sirven para los tests:
 # no hay credenciales reales en el CI.
 
@@ -18,6 +20,9 @@ on:
     branches: [main, develop]
     paths-ignore: ["**.md"]
   workflow_dispatch:
+  # Nightly run of lint, tests and dependency audit (no image, no deploy).
+  schedule:
+    - cron: "0 7 * * *"
 
 # Un push nuevo a la misma rama cancela la corrida anterior (ahorra minutos).
 concurrency:
@@ -35,6 +40,8 @@ jobs:
     timeout-minutes: 10
     env:
       SECRET_KEY: ci-only-not-a-real-secret-key
+      BIOMETRIC_ENCRYPTION_KEY: ci-only-biometric-seed
+      PERSONAL_IMAGE_ENCRYPTION_KEY: ci-only-personal-image-seed
       DB_NAME: delycattessen_ci
       DB_USER: ci
       DB_PASSWORD: ci-only-password
@@ -86,6 +93,8 @@ jobs:
           --health-retries 5
     env:
       SECRET_KEY: ci-only-not-a-real-secret-key
+      BIOMETRIC_ENCRYPTION_KEY: ci-only-biometric-seed
+      PERSONAL_IMAGE_ENCRYPTION_KEY: ci-only-personal-image-seed
       DB_NAME: delycattessen_ci
       DB_USER: ci
       DB_PASSWORD: ci-only-password
@@ -108,7 +117,8 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Ejecutar tests con cobertura
-        run: python -m pytest
+        # 90 % is the floor of the line coverage (the suite is above it); a drop fails the pull request.
+        run: python -m pytest --cov-fail-under=90
 
       - name: Resumen de cobertura
         if: always() && hashFiles('coverage.xml') != ''
@@ -164,6 +174,7 @@ jobs:
   build-image:
     name: "4 · Imagen Docker"
     needs: [lint, tests, security]
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
