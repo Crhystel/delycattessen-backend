@@ -54,7 +54,10 @@ Opcionales (los valores por defecto sirven; cámbialos solo si lo necesitas):
 | `LOAD_THINK_SECONDS` | `3` | Pausa media del cajero entre compras. Con `10` simula un cajero real. |
 | `LOAD_PARENT_THINK_SECONDS` | `6` | Pausa media del padre entre visitas. |
 | `LOAD_TEACHER_THINK_SECONDS` | `10` | Pausa media del docente entre visitas. |
-| `LOAD_PROFILE` | `carga` | `carga` = 15/20/25 cajeros; `estres` = 50/100/150. |
+| `LOAD_PROFILE` | `carga` | `carga` = 15/20/25 cajeros; `estres` = 50/100/150; `jornada` = nivel constante (SCRUM-30). |
+| `LOAD_SOAK_MINUTES` | `60` | Duración de la jornada simulada (solo perfil `jornada`). |
+| `LOAD_SOAK_CASHIERS` | `25` | Cajeros durante la jornada. La pausa por defecto pasa a 10 s. |
+| `LOAD_RECHARGES_PER_MIN` | `0` | Intentos de recarga por minuto. **Solo con las pasarelas caídas** (sección 10). |
 
 Cualquiera se puede cambiar sin editar el `.env`, agregando `-e VARIABLE=valor` al comando de k6.
 
@@ -171,6 +174,75 @@ Borra la sede "Carga", sus usuarios (cajeros, docentes, padres, estudiantes), sa
 ```powershell
 Get-Content pruebas-carga/limpiar_carga.py | docker compose exec -T api python manage.py shell
 ```
+
+## 10. Continuidad operativa (SCRUM-30, RNF-05)
+
+Demuestra dos cosas: que el sistema aguanta una jornada sin interrupciones no planificadas y que el POS sigue cobrando con el saldo que ya tienen las billeteras cuando Payphone y Kushki no responden. El identificar por QR y el cobro del POS solo usan nuestra base de datos; las pasarelas intervienen únicamente en las recargas.
+
+**Prueba de integración (pytest).** `pos/tests/test_operational_continuity.py` deja `requests.post` rechazando toda conexión y comprueba que identificar y cobrar (billetera, crédito docente y efectivo) siguen dando 200 y 201, que el saldo baja y que no se llama a ninguna pasarela. También que una recarga falla con error controlado (400 en Payphone; en Kushki queda `FAILED`) sin tocar el saldo, y que el POS vende justo después. Y que una respuesta rara de Payphone (página HTML, JSON vacío) no se convierte en un 500:
+
+```powershell
+python -m pytest pos/tests/test_operational_continuity.py -n0 --no-cov
+```
+
+### 10.1 Jornada simulada (60 min)
+
+Siembra de nuevo (paso 3), levanta gunicorn (paso 4) y anota el estado de los contenedores antes y después:
+
+```powershell
+docker inspect -f "{{.Name}} reinicios={{.RestartCount}} oom={{.State.OOMKilled}} inicio={{.State.StartedAt}}" $(docker compose ps -q)
+```
+
+```powershell
+k6 run -e LOAD_BASE_URL=http://localhost:8001 -e LOAD_PROFILE=jornada --out web-dashboard=export=pruebas-carga/resultados/reporte-jornada.html pruebas-carga/pos_compra.js
+```
+
+Son 25 cajeros, 25 padres y 13 docentes con pausa realista durante `LOAD_SOAK_MINUTES` (60 por defecto). Pasa si `http_req_failed` es `0 %` (ningún 5xx ni error de red), `compra_duration` tiene p95 menor a 10 s y `compra_completed` supera el 99 %. Las sesiones se renuevan solas: el token de acceso dura 1 h.
+
+Al terminar, repite el `docker inspect` (los reinicios deben seguir igual) y busca errores en los registros:
+
+```powershell
+docker compose logs --since 70m api worker db | Select-String -Pattern "Traceback|ERROR|Internal Server Error"
+```
+
+### 10.2 Pasarelas caídas
+
+Las pasarelas se dejan inalcanzables apuntando sus URL a un puerto cerrado. **Hazlo con el `.env` respaldado y restáuralo al terminar**:
+
+```powershell
+Copy-Item .env .env.respaldo
+(Get-Content .env) -replace '^(PAYPHONE_API_URL|KUSHKI_API_URL)=.*', '$1=http://127.0.0.1:9' | Set-Content .env
+docker compose --profile full up -d --force-recreate worker
+```
+
+Levanta gunicorn (paso 4) y lanza una corrida de unos 15 minutos con intentos de recarga:
+
+```powershell
+k6 run -e LOAD_BASE_URL=http://localhost:8001 -e LOAD_PROFILE=jornada -e LOAD_SOAK_MINUTES=15 -e LOAD_RECHARGES_PER_MIN=2 --out web-dashboard=export=pruebas-carga/resultados/reporte-pasarelas-caidas.html pruebas-carga/pos_compra.js
+```
+
+Pasa si las compras siguen al 100 % y sin 5xx, y `recharge_controlled` es `100 %` (cada recarga responde 400 en Payphone o 202 en Kushki). Las de Kushki quedan en cola y el worker las marca `FAILED` tras sus reintentos; ningún saldo cambia. Si una recarga llega a Payphone real (responde 200), k6 se detiene solo: significa que las URL no quedaron apuntando al puerto cerrado.
+
+Al terminar, restaura el entorno:
+
+```powershell
+Move-Item -Force .env.respaldo .env
+docker compose --profile full up -d --force-recreate worker
+docker stop carga-gunicorn
+```
+
+### 10.3 Capturas y 7.3
+
+| # | Qué capturar |
+|---|---|
+| 1 | `pytest` del archivo de continuidad, con todos los casos en verde |
+| 2 | `docker inspect` antes y después de la jornada (reinicios sin cambios, `oom=false`) |
+| 3 | Resumen de k6 de la jornada: `http_req_failed` en 0 %, `compra_duration` y `compra_completed` |
+| 4 | Resumen de k6 con pasarelas caídas: `recharge_controlled` en 100 % y compras al 100 % |
+| 5 | Panel o reporte HTML de ambas corridas, y una recarga `FAILED` en los movimientos de la billetera |
+
+En 7.3, la trazabilidad es `RNF-05 → CON-01 (jornada) y CON-02 (pasarelas caídas) → Aprobado/Fallido → figuras`.
+**Limitaciones a declarar:** se midió en un equipo local con k6 y servidor en la misma máquina; la caída de las pasarelas se simula con una URL inalcanzable, no con un corte de red real ni con un servidor que acepta la conexión y no responde; y el POS sin conexión al servidor no se probó, porque «saldo local» se interpretó como el saldo guardado en nuestra base de datos.
 
 ## Problemas frecuentes
 
