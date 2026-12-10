@@ -84,7 +84,7 @@ CORS_ALLOW_ALL_ORIGINS=True
 
 Sin esas líneas la app arranca en modo seguro (`DEBUG=False`): no sirve las imágenes de `/media/` y solo acepta `localhost` y `127.0.0.1`. En producción usar los valores de `.env.example` (hosts y orígenes reales, `HTTPS_ONLY=True`).
 
-`SECRET_KEY` es obligatoria: sin ella el proyecto no arranca. Generar una (y otra para `BIOMETRIC_ENCRYPTION_KEY`) con:
+`SECRET_KEY`, `BIOMETRIC_ENCRYPTION_KEY` y `PERSONAL_IMAGE_ENCRYPTION_KEY` son obligatorias y deben ser distintas entre sí: sin `SECRET_KEY` el proyecto no arranca, y sin las otras dos no se puede guardar ni leer ningún dato biométrico ni foto de estudiante (ya no hay respaldo a `SECRET_KEY`). Generar cada una con:
 
 ```bash
 python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
@@ -245,5 +245,7 @@ export OLD_BIOMETRIC_SEED="clave_anterior"
 python manage.py rotate_biometric_key --dry-run
 python manage.py rotate_biometric_key
 ```
+
+Para rotar `PERSONAL_IMAGE_ENCRYPTION_KEY` (fotos de estudiantes y reportes exportados, cifrados en disco): poner la nueva en el `.env`, exportar `OLD_PERSONAL_IMAGE_SEED` con la anterior y ejecutar `python manage.py encrypt_personal_images --rotate`. Guarda una copia de esa clave fuera del volumen de `media/`: sin ella las fotos no se pueden recuperar. Las pruebas y comandos de este bloque están en [`PRUEBAS.md`](PRUEBAS.md).
 
 Hacer un respaldo de la base de datos antes. Cambiar `SECRET_KEY` cierra todas las sesiones (los usuarios deben iniciar sesión de nuevo); en CI actualizar el secret `SECRET_KEY` de GitHub.
